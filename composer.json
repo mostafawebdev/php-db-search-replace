@@ -1,0 +1,26 @@
+{
+    "name": "mostafawebdev/php-db-search-replace",
+    "description": "Safe search and replace across a MySQL dump: string literals only, serialized PHP data kept valid, dry run first.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "DbReplace\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "DbReplace\\Tests\\": "tests/"
+        }
+    },
+    "bin": ["bin/dbreplace"],
+    "scripts": {
+        "test": "phpunit"
+    }
+}
