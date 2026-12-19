@@ -1,0 +1,124 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use DbReplace\Diff;
+use DbReplace\Replacer;
+
+foreach ([__DIR__.'/../vendor/autoload.php', __DIR__.'/../../../autoload.php'] as $autoload) {
+    if (file_exists($autoload)) {
+        require $autoload;
+        break;
+    }
+}
+
+$options = getopt('', ['file:', 'search:', 'replace:', 'tables:', 'case-sensitive', 'no-serialized', 'write', 'json', 'preview::', 'help']);
+
+if (isset($options['help']) || ! isset($options['file'], $options['search'], $options['replace'])) {
+    fwrite(STDERR, <<<TXT
+    dbreplace - search and replace inside a MySQL dump, safely
+
+    Usage:
+      dbreplace --file=dump.sql --search=old.example.com --replace=new.example.com [options]
+
+    Options:
+      --file=PATH          the dump to read
+      --search=TEXT        what to look for (inside quoted values only)
+      --replace=TEXT       what to put there
+      --tables=a,b         only these tables
+      --case-sensitive     match case exactly (default: ignore case)
+      --no-serialized      treat serialized values as plain text (not recommended)
+      --write              write the result: a timestamped backup is made first
+      --json               print the report as JSON
+      --preview=N          diff lines to show in a dry run (default 20, 0 hides it)
+      --help               this text
+
+    A dry run changes nothing. Exit codes: 0 done, 1 bad usage, 2 nothing matched.
+
+    TXT);
+    exit(1);
+}
+
+$file = (string) $options['file'];
+if (! is_file($file) || ! is_readable($file)) {
+    fwrite(STDERR, "Cannot read $file\n");
+    exit(1);
+}
+
+$sql = file_get_contents($file);
+$tables = isset($options['tables']) ? array_filter(array_map('trim', explode(',', (string) $options['tables']))) : null;
+
+$replacer = new Replacer((string) $options['search'], (string) $options['replace'], [
+    'tables' => $tables,
+    'case_sensitive' => isset($options['case-sensitive']),
+    'serialized' => ! isset($options['no-serialized']),
+]);
+
+$result = $replacer->run($sql);
+$report = $result->toArray();
+$write = isset($options['write']);
+
+if (isset($options['json'])) {
+    $report['written'] = false;
+    if ($write && $result->changed()) {
+        $backup = $file.'.bak-'.date('Ymd-His');
+        copy($file, $backup);
+        file_put_contents($file, $result->sql);
+        $report['written'] = true;
+        $report['backup'] = $backup;
+    }
+    echo json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
+    exit($result->changed() ? 0 : 2);
+}
+
+echo "Search:  {$options['search']}\n";
+echo "Replace: {$options['replace']}\n";
+echo "File:    $file\n\n";
+echo sprintf("Replacements:        %d\n", $result->replacements);
+echo sprintf("Statements changed:  %d\n", $result->statementsChanged);
+echo sprintf("Statements untouched:%4d\n", $result->statementsUnchanged);
+echo sprintf("Statements skipped:  %d\n", $result->statementsSkipped);
+
+if ($result->byTable !== []) {
+    echo "\nBy table:\n";
+    foreach ($report['by_table'] as $table => $count) {
+        echo sprintf("  %-32s %d\n", $table, $count);
+    }
+}
+
+foreach ($result->warnings as $warning) {
+    echo "\nwarning: $warning\n";
+}
+
+if ($result->changed()) {
+    $preview = isset($options['preview']) ? (int) $options['preview'] : 20;
+    if ($preview > 0) {
+        echo "\nFirst changes:\n";
+        $shown = 0;
+        foreach (Diff::lines($sql, $result->sql) as $line) {
+            if ($line['type'] === 'same') {
+                continue;
+            }
+            $sign = $line['type'] === 'added' ? '+' : '-';
+            echo $sign.' '.substr($line['text'], 0, 200)."\n";
+            if (++$shown >= $preview) {
+                echo "... (dry run, nothing written)\n";
+                break;
+            }
+        }
+    }
+
+    if ($write) {
+        $backup = $file.'.bak-'.date('Ymd-His');
+        copy($file, $backup);
+        file_put_contents($file, $result->sql);
+        echo "\nWritten. Backup: $backup\n";
+    } else {
+        echo "\nDry run: nothing written. Add --write to apply.\n";
+    }
+} else {
+    echo "\nNothing matched.\n";
+}
+
+exit($result->changed() ? 0 : 2);
